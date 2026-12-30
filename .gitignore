@@ -3,6 +3,8 @@
 /*.gz
 /*.onnx
 /*.wav
+/*.raw
+/*.part
 /*.bin
 /*.exe
 /*.zip

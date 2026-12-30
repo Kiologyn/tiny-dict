@@ -1,0 +1,12 @@
+TinyDict
+https://github.com/Kiologyn/tiny-dict
+
+TinyASR by Dmytro Karaush and TelegramMessenger model files
+https://github.com/dkaraush/tinyasr
+https://huggingface.co/TelegramMessenger/TinyASR
+Apache License 2.0; see LICENSE.
+Training data includes YODAS v3 (ESPnet, CC BY 3.0).
+https://huggingface.co/datasets/espnet/yodas3
+
+Silero VAD (MIT) — see LICENSE-SILERO.
+https://github.com/snakers4/silero-vad

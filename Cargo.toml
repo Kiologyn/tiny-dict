@@ -1,0 +1,26 @@
+[package]
+name = "tiny-dict"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[dependencies]
+tinyasr = { git = "https://github.com/dkaraush/tinyasr", rev = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84" }
+cpal = "0.16"
+flate2 = "1"
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+anyhow = "1"
+sha2 = "0.10"
+windows = { version = "0.62", features = ["Win32_UI_Accessibility","Win32_System_Com","Win32_System_Ole","Win32_System_Variant"] }
+windows-sys = { version = "0.61", features = [
+"Win32_UI_WindowsAndMessaging","Win32_UI_Input_KeyboardAndMouse","Win32_UI_Shell",
+"Win32_UI_Controls","Win32_Graphics_Gdi","Win32_System_LibraryLoader","Win32_System_Threading",
+"Win32_System_Registry","Win32_Security","Win32_UI_HiDpi"] }
+
+[build-dependencies]
+embed-resource = "3"
+
+[profile.release]
+strip = true
+lto = "thin"

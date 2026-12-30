@@ -1,0 +1,25 @@
+#pragma code_page(65001)
+#include <windows.h>
+1 ICON "mic.ico"
+101 DIALOGEX 0,0,284,275
+STYLE DS_SETFONT | DS_CENTER | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+CAPTION "TinyDict"
+FONT 10,"Segoe UI"
+BEGIN
+ LTEXT "Удерживайте клавишу и говорите", -1,12,10,260,14
+ LTEXT "Горячая клавиша", -1,12,33,96,12
+ PUSHBUTTON "F13", 201,110,29,162,20
+ LTEXT "Микрофон", -1,12,60,96,14
+ COMBOBOX 202,110,57,162,120,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+ LTEXT "Язык", -1,12,85,96,14
+ COMBOBOX 203,110,82,162,90,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+ CONTROL "Показывать текст во время диктовки",204,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,12,108,260,13
+ CONTROL "Оставлять результат выделенным",205,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,12,126,260,13
+ CONTROL "Анимированный курсор-микрофон",206,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,12,144,260,13
+ CONTROL "Запускать вместе с Windows",207,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,12,162,260,13
+ LTEXT "Цвет индикатора", -1,12,186,96,13
+ COMBOBOX 208,110,183,162,90,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+ LTEXT "Esc отменяет диктовку. Правый клик по значку в трее открывает меню.",-1,12,209,260,28
+ DEFPUSHBUTTON "Сохранить",IDOK,109,244,80,21
+ PUSHBUTTON "Отмена",IDCANCEL,194,244,78,21
+END
