@@ -259,7 +259,7 @@ fn dictate(
                 && shown != text
                 && !CANCEL.load(Acquire)
             {
-                field.update(text, true)?;
+                field.update(text, false)?;
                 shown = text.into();
                 last = Instant::now();
             }

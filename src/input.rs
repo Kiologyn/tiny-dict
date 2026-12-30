@@ -21,6 +21,7 @@ pub struct Target<'a> {
     original: String,
     current: String,
     anchor: Option<IUIAutomationTextRange>,
+    start: Option<IUIAutomationTextRange>,
     changed: bool,
 }
 
@@ -34,6 +35,35 @@ unsafe fn selection(el: &IUIAutomationElement) -> Option<IUIAutomationTextRange>
 }
 fn clean(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\r', "\n")
+}
+use windows::Win32::UI::Accessibility::{
+    TextPatternRangeEndpoint_End as END, TextPatternRangeEndpoint_Start as START,
+};
+
+fn changed_tail<'a>(old: &'a str, new: &'a str) -> (&'a str, &'a str) {
+    let keep = old
+        .chars()
+        .zip(new.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum::<usize>();
+    (&old[keep..], &new[keep..])
+}
+
+// Some UIA providers move both endpoints of an empty range on insertion.
+// Reconstruct from the caret only if the entire expected text matches.
+unsafe fn preceding(
+    caret: &IUIAutomationTextRange,
+    expected: &str,
+) -> Result<IUIAutomationTextRange> {
+    let range = caret.Clone()?;
+    let count = expected.chars().count() as i32;
+    ensure!(
+        range.MoveEndpointByUnit(START, TextUnit_Character, -count)? == -count
+            && clean(&range.GetText(-1)?.to_string()) == expected,
+        "Выделение изменилось"
+    );
+    Ok(range)
 }
 
 impl<'a> Target<'a> {
@@ -65,6 +95,11 @@ impl<'a> Target<'a> {
                 );
             }
             let anchor = selection(&element);
+            let start = anchor.as_ref().and_then(|r| {
+                let point = r.Clone().ok()?;
+                point.MoveEndpointByRange(END, r, START).ok()?;
+                Some(point)
+            });
             let original = match &anchor {
                 Some(r) => clean(&r.GetText(8193)?.to_string()),
                 None => String::new(),
@@ -78,6 +113,7 @@ impl<'a> Target<'a> {
                 element,
                 window,
                 anchor,
+                start,
                 current: original.clone(),
                 original,
                 changed: false,
@@ -99,48 +135,115 @@ impl<'a> Target<'a> {
                 let new = selection(&now).ok_or_else(|| anyhow::anyhow!("Потеряно выделение"))?;
                 ensure!(
                     new.Compare(old)?.as_bool()
-                        && clean(&new.GetText(-1)?.to_string()) == self.current,
+                        && clean(&new.GetText(-1)?.to_string())
+                            == if self.changed {
+                                ""
+                            } else {
+                                self.original.as_str()
+                            },
                     "Выделение изменилось"
                 );
+                if self.changed {
+                    self.span(&new, &self.current)?;
+                }
             }
             ensure!(GetForegroundWindow() == self.window, "Окно изменилось");
             Ok(())
         }
+    }
+    unsafe fn span(
+        &self,
+        caret: &IUIAutomationTextRange,
+        text: &str,
+    ) -> Result<IUIAutomationTextRange> {
+        ensure!(
+            caret.CompareEndpoints(START, caret, END)? == 0,
+            "Выделение изменилось"
+        );
+        if let Some(start) = &self.start {
+            let range = caret.Clone()?;
+            if range.MoveEndpointByRange(START, start, START).is_ok()
+                && range
+                    .GetText(-1)
+                    .is_ok_and(|s| clean(&s.to_string()) == text)
+            {
+                return Ok(range);
+            }
+        }
+        preceding(caret, text)
     }
     pub fn update(&mut self, text: &str, selected: bool) -> Result<()> {
         if text.is_empty() && !self.changed {
             return Ok(());
         }
         self.check()?;
-        if self.current == text && self.live() {
-            if !selected && !text.is_empty() {
-                send(&events("", false, false, true))?
-            }
-            return Ok(());
-        }
-        let keys = events(text, selected, text.is_empty(), false);
+        let (remove, insert) = if self.changed {
+            changed_tail(&self.current, text)
+        } else {
+            ("", text)
+        };
+        // Avoid transient selection for plain speech. Complex characters can
+        // take a different number of Backspaces in different editors.
+        let plain = remove
+            .chars()
+            .all(|c| c.is_ascii_graphic() || c == ' ' || ('\u{0400}'..='\u{045f}').contains(&c));
+        let deletes = if plain {
+            remove.chars().count()
+        } else {
+            usize::from(insert.is_empty())
+        };
+        let keys = events(insert, selected && !self.live(), deletes);
         ensure!(keys.len() < 65536, "Слишком длинная фраза");
+        if !remove.is_empty() {
+            let caret = self
+                .anchor
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("Потеряно выделение"))?;
+            let tail = unsafe { preceding(caret, remove)? };
+            if !plain {
+                unsafe {
+                    tail.Select()?;
+                    ensure!(
+                        selection(&self.element)
+                            .is_some_and(|s| s.Compare(&tail).is_ok_and(|same| same.as_bool())),
+                        "Выделение изменилось"
+                    );
+                }
+            }
+        }
         ensure!(
             unsafe { GetForegroundWindow() } == self.window,
             "Окно изменилось"
         );
-        send(&keys)?;
+        if !keys.is_empty() {
+            send(&keys)?;
+        }
+        if !self.live() {
+            return Ok(());
+        }
         self.changed = true;
         self.current = text.to_owned();
-        if self.live() && selected {
-            // Some providers update their selection asynchronously.
-            for delay in [10, 20, 40, 70] {
-                sleep(Duration::from_millis(delay));
-                if let Some(range) = unsafe { selection(&self.element) }
-                    && clean(&unsafe { range.GetText(-1) }?.to_string()) == text
-                {
-                    self.anchor = Some(range);
-                    return Ok(());
+        // Wait for the editor to consume the batch before reading the caret.
+        for delay in [10, 20, 40, 70, 120] {
+            sleep(Duration::from_millis(delay));
+            if let Some(caret) = unsafe { selection(&self.element) }
+                && let Ok(span) = unsafe { self.span(&caret, text) }
+            {
+                self.anchor = Some(caret);
+                self.check()?;
+                if selected && !text.is_empty() {
+                    ensure!(
+                        !crate::INTERRUPTED.load(std::sync::atomic::Ordering::Acquire),
+                        "Ручной ввод"
+                    );
+                    unsafe {
+                        span.Select()?;
+                    }
                 }
+                return Ok(());
             }
-            anyhow::bail!("Редактор не подтвердил выделение. Отключите потоковый ввод.")
         }
-        Ok(())
+        anyhow::bail!("Редактор не подтвердил выделение. Отключите потоковый ввод.")
     }
     pub fn cancel(&mut self) -> Result<()> {
         if self.changed {
@@ -149,7 +252,7 @@ impl<'a> Target<'a> {
         Ok(())
     }
 }
-fn events(text: &str, select: bool, delete: bool, collapse: bool) -> Vec<INPUT> {
+fn events(text: &str, select: bool, deletes: usize) -> Vec<INPUT> {
     let mut keys = Vec::new();
     let mut key = |vk, scan, flags| {
         keys.push(INPUT {
@@ -165,11 +268,9 @@ fn events(text: &str, select: bool, delete: bool, collapse: bool) -> Vec<INPUT> 
             },
         });
     };
-    if delete || collapse {
-        let vk = if delete { VK_BACK } else { VK_RIGHT };
-        let flag = if collapse { KEYEVENTF_EXTENDEDKEY } else { 0 };
-        key(vk, 0, flag);
-        key(vk, 0, flag | KEYEVENTF_KEYUP);
+    for _ in 0..deletes {
+        key(VK_BACK, 0, 0);
+        key(VK_BACK, 0, KEYEVENTF_KEYUP);
     }
     for code in text.encode_utf16() {
         key(0, code, KEYEVENTF_UNICODE);
@@ -263,6 +364,17 @@ fn send(keys: &[INPUT]) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn edits_only_replace_the_revised_suffix() {
+        assert_eq!(changed_tail("Привет", "Привет мир"), ("", " мир"));
+        assert_eq!(
+            changed_tail("Привет мир", "Привет, мир!"),
+            (" мир", ", мир!")
+        );
+        assert_eq!(changed_tail("Я дома.", "Я дома"), (".", ""));
+        assert_eq!(changed_tail("🔥", "🔥"), ("", ""));
+        assert_eq!(changed_tail("Черновик", ""), ("Черновик", ""));
+    }
+    #[test]
     fn ctrl_does_not_block_live_updates() {
         assert!(allowed(crate::CTRL_RIGHT_ALT, 1));
         assert!(!allowed(crate::CTRL_RIGHT_ALT, 3));
@@ -273,11 +385,22 @@ mod tests {
     }
     #[test]
     fn unicode_keys() {
-        let k = events("Я🦀", true, false, false);
+        let k = events("Я🦀", true, 0);
         assert_eq!(k.len(), 12);
         unsafe {
             assert_eq!(k[0].Anonymous.ki.wScan, 1071);
             assert_eq!(k[11].Anonymous.ki.dwFlags, KEYEVENTF_KEYUP)
         }
+    }
+    #[test]
+    fn preview_leaves_caret_after_the_inserted_suffix() {
+        let keys = events("да", false, 1);
+        assert_eq!(keys.len(), 6);
+        assert_eq!(unsafe { keys[0].Anonymous.ki.wVk }, VK_BACK);
+        assert!(
+            keys.iter()
+                .all(|k| unsafe { k.Anonymous.ki.wVk != VK_SHIFT })
+        );
+        assert!(events("", false, 0).is_empty());
     }
 }

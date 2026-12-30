@@ -2,7 +2,7 @@
 
 [По-русски](README.ru.md)
 
-Hold a key to dictate into a Windows text field. TinyDict uses local TinyASR models and leaves the result selected so you can dictate again to replace it.
+Hold a key to dictate into a Windows text field using local TinyASR models. The caret follows the words as you speak. Release the key to select the entire phrase, ready for replacement.
 
 ## Get started
 
