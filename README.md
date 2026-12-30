@@ -10,7 +10,9 @@ Hold a key to dictate into a Windows text field. TinyDict uses local TinyASR mod
 2. Click the tray icon for settings (in Russian). Set a microphone, language and key. To change the shortcut, click **F13**, press the new key and click **Сохранить**.
 3. Focus an editable field. Hold **F13**, speak, then release. Press **Right** to keep the selection's text and continue typing. Press **Esc** during dictation to cancel.
 
-For Bloody mice, map one button to **F13 down on press, F13 up on release**. Avoid repeating macros. With a held modifier such as Ctrl, TinyDict waits for release before inserting text.
+For Bloody mice, map one button to **F13 down on press, F13 up on release**. Avoid repeating macros. For **Ctrl + Right Alt**, press Ctrl first and release both between recordings. TinyDict logically releases Ctrl before typing to allow live updates. On some layouts AltGr acts like this shortcut. Other modifier shortcuts defer insertion until release.
+
+A red microphone explains why dictation stopped. Amber indicates final insertion only. When live updates are enabled but the field cannot expose its selection, the draft appears beside the pointer.
 
 ## Features and limits
 

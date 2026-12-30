@@ -78,22 +78,24 @@ impl Animation {
         }
         Some(a)
     }
-    pub unsafe fn frame(&mut self, color: u32, end: Option<(Instant, bool)>) {
+    pub unsafe fn frame(&mut self, color: u32, end: Option<(Instant, bool)>, hint: &str) {
         let mut info = CURSORINFO {
             cbSize: size_of::<CURSORINFO>() as u32,
             ..Default::default()
         };
-        if GetCursorInfo(&mut info) == 0
-            || info.flags != CURSOR_SHOWING
-            || !self.handles.contains(&(info.hCursor as usize))
-        {
-            ShowWindow(self.hwnd, SW_HIDE);
+        if GetCursorInfo(&mut info) == 0 && GetCursorPos(&mut info.ptScreenPos) == 0 {
             return;
         }
+        // Editors can hide the pointer while typing or supply a custom cursor.
+        // Keep feedback visible and offset it only when the pointer is visible.
+        let custom =
+            info.flags == CURSOR_SHOWING && !self.handles.contains(&(info.hCursor as usize));
         let t = self.start.elapsed().as_secs_f32();
         let dt = self.last.elapsed().as_secs_f32();
         self.last = Instant::now();
-        let ending = end.map_or(0., |(time, _)| time.elapsed().as_secs_f32());
+        let ending = end.map_or(0., |(time, error)| {
+            (time.elapsed().as_secs_f32() - if error { 1.62 } else { 0. }).max(0.)
+        });
         let target = if end.is_some() {
             1.
         } else {
@@ -106,6 +108,8 @@ impl Animation {
             ((1. - ending / 0.18).clamp(0., 1.) * (0.6 + 0.4 * (t / 0.12).min(1.)) * 255.) as u8;
         let color = if end.is_some_and(|(_, error)| error) {
             0xff5353
+        } else if !hint.is_empty() {
+            0xffae38
         } else {
             color
         };
@@ -113,10 +117,57 @@ impl Animation {
         let scale = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(self.hwnd).max(96) as f32 / 96.;
         let n = (SIZE as f32 * scale) as i32;
         let dc = CreateCompatibleDC(null_mut());
+        let mut monitor = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        GetMonitorInfoW(
+            MonitorFromPoint(pos, MONITOR_DEFAULTTONEAREST),
+            &mut monitor,
+        );
+        let bounds = monitor.rcMonitor;
+        let cx = (pos.x + if custom { n } else { 0 }).clamp(
+            bounds.left + n / 2,
+            (bounds.right - n / 2).max(bounds.left + n / 2),
+        );
+        let mut point = POINT {
+            x: cx - n / 2,
+            y: (pos.y - n / 2).clamp(bounds.top, (bounds.bottom - n).max(bounds.top)),
+        };
+        let mut text = w(hint);
+        let mut font = null_mut();
+        let mut prev = null_mut();
+        let mut extra = 0;
+        if !hint.is_empty() {
+            font = CreateFontW(
+                -(14. * scale) as i32,
+                0,
+                0,
+                0,
+                500,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                4,
+                0,
+                w("Segoe UI").as_ptr(),
+            );
+            prev = SelectObject(dc, font);
+            let mut measure = SIZE_WH::default();
+            GetTextExtentPoint32W(dc, text.as_ptr(), text.len() as i32 - 1, &mut measure);
+            extra = (measure.cx + n).min((bounds.right - bounds.left - n).max(0));
+        }
+        let width = n + extra;
+        let left = point.x + width > bounds.right;
+        let offset = if left { extra } else { 0 };
+        point.x -= offset;
         let bi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: n,
+                biWidth: width,
                 biHeight: -n,
                 biPlanes: 1,
                 biBitCount: 32,
@@ -129,21 +180,52 @@ impl Animation {
         if !data.is_null() {
             let old = SelectObject(dc, bmp);
             let zoom = scale * (0.88 + 0.12 * (t / 0.12).min(1.));
-            let buf = std::slice::from_raw_parts_mut(data as *mut u32, (n * n) as usize);
-            for (i, p) in buf.iter_mut().enumerate() {
-                let x = (i as i32 % n - n / 2) as f32;
-                let y = (i as i32 / n - n / 2) as f32;
+            let buf = std::slice::from_raw_parts_mut(data as *mut u32, (width * n) as usize);
+            buf.fill(0);
+            for i in 0..n * n {
+                let x = (i % n - n / 2) as f32;
+                let y = (i / n - n / 2) as f32;
                 let mut sum = 0u32;
                 for (u, v) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
                     sum +=
                         (pixel((x + u) / zoom, (y + v) / zoom, level, color, t) >> 2) & 0x3f3f3f3f;
                 }
-                *p = sum;
+                buf[(i / n * width + offset + i % n) as usize] = sum;
             }
-            let point = POINT {
-                x: pos.x - n / 2,
-                y: pos.y - n / 2,
-            };
+            if extra > 0 {
+                let start = if left { 0 } else { n };
+                let r = n / 4;
+                for y in 0..n {
+                    for x in 0..extra {
+                        let dx = (r - x).max(x - extra + r).max(0);
+                        let dy = (r - y).max(y - n + r).max(0);
+                        if dx * dx + dy * dy <= r * r {
+                            buf[(y * width + start + x) as usize] = 0xff202635
+                        }
+                    }
+                }
+                let mut rect = RECT {
+                    left: start + r,
+                    top: 0,
+                    right: start + extra - r,
+                    bottom: n,
+                };
+                SetBkMode(dc, TRANSPARENT as i32);
+                SetTextColor(dc, 0xffffff);
+                DrawTextW(
+                    dc,
+                    text.as_mut_ptr(),
+                    -1,
+                    &mut rect,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+                GdiFlush();
+                for row in buf.chunks_exact_mut(width as usize) {
+                    for px in &mut row[(start + r) as usize..(start + extra - r) as usize] {
+                        *px |= 0xff000000
+                    }
+                }
+            }
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 SourceConstantAlpha: alpha,
@@ -154,7 +236,7 @@ impl Animation {
                 self.hwnd,
                 null_mut(),
                 &point,
-                &SIZE_WH { cx: n, cy: n },
+                &SIZE_WH { cx: width, cy: n },
                 dc,
                 &POINT::default(),
                 0,
@@ -168,6 +250,10 @@ impl Animation {
             SelectObject(dc, old);
         }
         DeleteObject(bmp);
+        if !font.is_null() {
+            SelectObject(dc, prev);
+            DeleteObject(font);
+        }
         DeleteDC(dc);
     }
 }

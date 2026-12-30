@@ -199,12 +199,59 @@ pub fn modifiers() -> u32 {
             })
     }
 }
+fn allowed(binding: u32, mods: u32) -> bool {
+    mods == 0 || (binding == crate::CTRL_RIGHT_ALT && mods == 1)
+}
+pub fn can_type() -> bool {
+    allowed(
+        crate::KEY.load(std::sync::atomic::Ordering::Relaxed),
+        modifiers(),
+    )
+}
+fn control_up(vk: u16) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                dwFlags: KEYEVENTF_KEYUP
+                    | if vk == VK_RCONTROL {
+                        KEYEVENTF_EXTENDEDKEY
+                    } else {
+                        0
+                    },
+                dwExtraInfo: MARKER,
+                ..Default::default()
+            },
+        },
+    }
+}
 fn send(keys: &[INPUT]) -> Result<()> {
     ensure!(
         !crate::INTERRUPTED.load(std::sync::atomic::Ordering::Acquire),
         "Ручной ввод"
     );
-    ensure!(modifiers() == 0, "Отпустите Ctrl, Alt, Shift и Win");
+    let mods = modifiers();
+    ensure!(
+        allowed(crate::KEY.load(std::sync::atomic::Ordering::Relaxed), mods),
+        "Отпустите Ctrl, Alt, Shift и Win"
+    );
+    // Right Alt was swallowed by the hook. Release the already forwarded
+    // Ctrl in the same input batch so Shift+Left selects characters, not words.
+    // The real key-up still reaches the hook and ends capture.
+    let mut batch = Vec::new();
+    let keys = if mods == 1 {
+        for vk in [VK_LCONTROL, VK_RCONTROL] {
+            if unsafe { GetAsyncKeyState(vk as i32) } < 0 {
+                batch.push(control_up(vk))
+            }
+        }
+        ensure!(batch.len() == 1, "Отпустите лишние клавиши");
+        batch.extend_from_slice(keys);
+        &batch[..]
+    } else {
+        keys
+    };
     ensure!(
         unsafe { SendInput(keys.len() as u32, keys.as_ptr(), size_of::<INPUT>() as i32) }
             == keys.len() as u32,
@@ -215,6 +262,15 @@ fn send(keys: &[INPUT]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ctrl_does_not_block_live_updates() {
+        assert!(allowed(crate::CTRL_RIGHT_ALT, 1));
+        assert!(!allowed(crate::CTRL_RIGHT_ALT, 3));
+        assert!(!allowed(VK_F13 as u32, 1));
+        let k = unsafe { control_up(VK_RCONTROL).Anonymous.ki };
+        assert_eq!(k.dwExtraInfo, MARKER);
+        assert_eq!(k.dwFlags, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY);
+    }
     #[test]
     fn unicode_keys() {
         let k = events("Я🦀", true, false, false);

@@ -36,6 +36,7 @@ static CAPTURE: AtomicBool = AtomicBool::new(false);
 static REQUEST: OnceLock<mpsc::Sender<isize>> = OnceLock::new();
 static CONFIG: OnceLock<Mutex<Config>> = OnceLock::new();
 static ERROR: Mutex<String> = Mutex::new(String::new());
+static PREVIEW: Mutex<String> = Mutex::new(String::new());
 const START: u32 = WM_APP + 10;
 const DONE: u32 = WM_APP + 11;
 const REBIND: u32 = WM_APP + 12;
@@ -173,8 +174,19 @@ fn dictate(
     if !HELD.load(Acquire) {
         return Ok(());
     }
-    let mic = speech::Mic::open(&c.device)?;
-    let mut field = Target::capture(automation, hwnd)?;
+    let mic = speech::Mic::open(&c.device)
+        .map_err(|_| anyhow::anyhow!("Проверьте доступ к микрофону"))?;
+    let mut field = Target::capture(automation, hwnd).map_err(|e| {
+        if e.is::<windows::core::Error>() {
+            anyhow::anyhow!("Выберите поле для текста")
+        } else {
+            e
+        }
+    })?;
+    let inline = c.live && field.live() && input::can_type();
+    if !inline {
+        *PREVIEW.lock().unwrap() = "Текст появится после отпускания".into();
+    }
     let mut pending = Vec::new();
     let mut last = Instant::now();
     let mut shown = String::new();
@@ -230,11 +242,19 @@ fn dictate(
         if !pending.is_empty() {
             let text = d.push(&pending);
             pending.clear();
-            if c.live
-                && field.live()
+            if !inline && c.live && !text.is_empty() && shown != text {
+                let start = text.char_indices().rev().nth(33).map_or(0, |(i, _)| i);
+                *PREVIEW.lock().unwrap() = if start > 0 {
+                    format!("…{}", &text[start..])
+                } else {
+                    text.into()
+                };
+                shown = text.into();
+            }
+            if inline
                 && stream.is_some()
                 && last.elapsed() > Duration::from_millis(180)
-                && input::modifiers() == 0
+                && input::can_type()
                 && !text.is_empty()
                 && shown != text
                 && !CANCEL.load(Acquire)
@@ -260,8 +280,11 @@ fn dictate(
     if INTERRUPTED.load(Acquire) {
         return Ok(());
     }
-    if CANCEL.load(Acquire) || text.is_empty() {
+    if CANCEL.load(Acquire) {
         field.cancel()
+    } else if text.is_empty() {
+        field.cancel()?;
+        anyhow::bail!("Не слышно речи")
     } else {
         field.update(&text, c.select)
     }
@@ -272,7 +295,9 @@ fn worker(rx: mpsc::Receiver<isize>) -> Result<()> {
     READY.store(true, Release);
     post(STATUS, 0);
     for hwnd in rx {
+        PREVIEW.lock().unwrap().clear();
         let result = dictate(&mut engine, &automation, hwnd as HWND);
+        PREVIEW.lock().unwrap().clear();
         if let Err(ref err) = result {
             *ERROR.lock().unwrap() = err.to_string()
         }

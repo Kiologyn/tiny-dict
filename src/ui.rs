@@ -37,7 +37,7 @@ unsafe fn tray(hwnd: HWND, action: u32, err: bool) {
     copy(&mut icon.szTip, &tip);
     if err {
         icon.uFlags |= NIF_INFO;
-        icon.dwInfoFlags = NIIF_WARNING;
+        icon.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
         copy(&mut icon.szInfoTitle, "TinyDict");
         copy(&mut icon.szInfo, &ERROR.lock().unwrap());
     }
@@ -252,7 +252,7 @@ pub unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: usize, lp: isize)
         DONE => {
             KillTimer(hwnd, 2);
             END.set(Some((Instant::now(), wp != 0)));
-            if wp != 0 {
+            if wp != 0 && ANIM.with_borrow(Option::is_none) {
                 tray(hwnd, NIM_MODIFY, true)
             }
         }
@@ -262,13 +262,20 @@ pub unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: usize, lp: isize)
         }
         WM_TIMER if wp == 1 => {
             let end = END.with_borrow(|e| *e);
-            if end.is_some_and(|(t, _)| t.elapsed() > Duration::from_millis(185)) {
+            if end.is_some_and(|(t, error)| {
+                t.elapsed() > Duration::from_millis(if error { 1800 } else { 185 })
+            }) {
                 stop(hwnd)
             } else {
                 let color = [0x28d7ae, 0x469fff, 0xaf81ff, 0xffae38][config().color.min(3)];
                 ANIM.with_borrow_mut(|a| {
                     if let Some(a) = a {
-                        a.frame(color, end)
+                        let hint = if end.is_some_and(|(_, error)| error) {
+                            friendly(&ERROR.lock().unwrap()).to_owned()
+                        } else {
+                            PREVIEW.lock().unwrap().clone()
+                        };
+                        a.frame(color, end, &hint)
                     }
                 });
             }
@@ -315,4 +322,38 @@ pub unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: usize, lp: isize)
         _ => return 0,
     }
     1
+}
+
+fn friendly(message: &str) -> &'static str {
+    match message {
+        "Выберите текстовое поле" | "Выберите поле для текста" => {
+            "Щёлкните в поле для текста"
+        }
+        "Защищённое поле" => "В этом поле диктовка недоступна",
+        "Поле только для чтения" => "Это поле только для чтения",
+        "Не слышно речи" => "Не слышно речи. Попробуйте ещё раз",
+        "Сменилось активное окно" | "Окно изменилось" | "Фокус изменился" => {
+            "Фокус изменился. Диктовка остановлена"
+        }
+        "Отпустите Ctrl, Alt, Shift и Win" | "Отпустите лишние клавиши" => {
+            "Отпустите клавиши"
+        }
+        s if s.contains("микрофон") || s.contains("Микрофон") || s.contains("звука") => {
+            "Проверьте микрофон и доступ к нему"
+        }
+        s if s.contains("выделение") || s.contains("Выделение") => {
+            "Проверьте выделение в поле"
+        }
+        _ => "Не удалось вставить текст в это поле",
+    }
+}
+
+#[test]
+fn hints_distinguish_focus_audio_and_silence() {
+    assert_eq!(
+        friendly("Выберите текстовое поле"),
+        "Щёлкните в поле для текста"
+    );
+    assert!(friendly("Ошибка записи звука").contains("микрофон"));
+    assert!(friendly("Не слышно речи").contains("ещё раз"));
 }
