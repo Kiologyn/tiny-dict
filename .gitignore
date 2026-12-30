@@ -1,0 +1,9 @@
+/target/
+/dist/
+/*.gz
+/*.onnx
+/*.wav
+/*.bin
+/*.exe
+/*.zip
+/*.toml.local
