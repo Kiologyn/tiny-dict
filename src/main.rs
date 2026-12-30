@@ -93,6 +93,15 @@ impl Default for Config {
 fn modifier(key: u32) -> bool {
     matches!(key,16..=18|91|92|160..=165)
 }
+const CTRL_RIGHT_ALT: u32 = (1 << 8) | VK_RMENU as u32;
+fn valid_binding(code: u32) -> bool {
+    code == CTRL_RIGHT_ALT || (code & 255 != 0 && !modifier(code & 255) && code < 4096)
+}
+fn binding_for(key: u32, mods: u32) -> Option<u32> {
+    let code = key | (mods << 8);
+    valid_binding(code).then_some(code)
+}
+static ALT_CONSUMED: AtomicBool = AtomicBool::new(false);
 unsafe extern "system" fn hook(n: i32, msg: usize, data: isize) -> isize {
     if n >= 0 {
         let k = &*(data as *const KBDLLHOOKSTRUCT);
@@ -101,12 +110,27 @@ unsafe extern "system" fn hook(n: i32, msg: usize, data: isize) -> isize {
         if k.dwExtraInfo == input::MARKER {
             return CallNextHookEx(null_mut(), n, msg, data);
         }
-        if CAPTURE.load(Relaxed) && GetForegroundWindow() == window() && !modifier(key) && down {
+        if key == VK_RMENU as u32 && ALT_CONSUMED.load(Relaxed) {
+            if !down {
+                ALT_CONSUMED.store(false, Relaxed);
+                HELD.store(false, Release);
+            }
+            return 1;
+        }
+        if CAPTURE.load(Relaxed)
+            && GetForegroundWindow() == window()
+            && down
+            && let Some(code) = binding_for(key, input::modifiers())
+        {
             CAPTURE.store(false, Relaxed);
-            post(REBIND, (key | (input::modifiers() << 8)) as usize);
+            ALT_CONSUMED.store(code == CTRL_RIGHT_ALT, Relaxed);
+            post(REBIND, code as usize);
             return 1;
         }
         let binding = KEY.load(Relaxed);
+        if binding == CTRL_RIGHT_ALT && !down && matches!(key, 17 | 162 | 163) {
+            HELD.store(false, Release);
+        }
         if key == binding & 255 && HELD.load(Acquire) {
             if !down {
                 HELD.store(false, Release)
@@ -128,6 +152,7 @@ unsafe extern "system" fn hook(n: i32, msg: usize, data: isize) -> isize {
             && !BUSY.swap(true, AcqRel)
         {
             CANCEL.store(false, Release);
+            ALT_CONSUMED.store(binding == CTRL_RIGHT_ALT, Relaxed);
             INTERRUPTED.store(false, Release);
             HELD.store(true, Release);
             LEVEL.store(0, Relaxed);
@@ -289,10 +314,7 @@ unsafe fn run() -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
         Err(e) => return Err(e.into()),
     };
-    ensure!(
-        c.key & 255 != 0 && !modifier(c.key & 255) && c.key < 4096,
-        "Неверная клавиша"
-    );
+    ensure!(valid_binding(c.key), "Неверная клавиша");
     KEY.store(c.key, Relaxed);
     CONFIG.set(Mutex::new(c)).ok().unwrap();
     let (tx, rx) = mpsc::channel();
@@ -325,4 +347,14 @@ unsafe fn run() -> Result<()> {
     }
     UnhookWindowsHookEx(handle);
     Ok(())
+}
+
+#[test]
+fn right_alt_requires_control() {
+    let c: Config = toml::from_str("key = 421").unwrap();
+    assert_eq!(binding_for(VK_RMENU as u32, 1), Some(c.key));
+    assert_eq!(binding_for(VK_LMENU as u32, 1), None);
+    assert_eq!(binding_for(VK_RMENU as u32, 0), None);
+    assert_eq!(binding_for(VK_RMENU as u32, 5), None);
+    assert_eq!(binding_for(VK_F13 as u32, 0), Some(Config::default().key));
 }

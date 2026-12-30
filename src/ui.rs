@@ -44,6 +44,9 @@ unsafe fn tray(hwnd: HWND, action: u32, err: bool) {
     Shell_NotifyIconW(action, &icon);
 }
 fn key_label(code: u32) -> String {
+    if code == CTRL_RIGHT_ALT {
+        return "Ctrl + правый Alt".into();
+    }
     let mut prefix = String::new();
     for (i, s) in ["Ctrl", "Alt", "Shift", "Win"].iter().enumerate() {
         if code & (256 << i) != 0 {
